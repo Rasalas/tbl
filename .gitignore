@@ -1,0 +1,14 @@
+build/bin
+build/releases/
+node_modules
+frontend/dist
+frontend/test-results/
+frontend/playwright-report/
+.private/
+doc/res/mock/*.csv
+!doc/res/mock/mock-100.csv
+!doc/res/mock/mock-1000.csv
+tbl
+build/windows/installer/tmp/
+.DS_Store
+*.af

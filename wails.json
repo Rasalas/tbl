@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "tbl",
+  "outputfilename": "tbl",
+  "frontend:install": "npm ci",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "info": {
+    "productName": "tbl",
+    "productVersion": "0.0.0",
+    "copyright": "Copyright © Torben Buck",
+    "comments": "tbl Table Editor"
+  },
+  "author": {
+    "name": "Torben Buck",
+    "email": "dev@tbuck.de"
+  }
+}

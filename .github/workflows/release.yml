@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  WAILS_VERSION: v2.17.1
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: checks
+    outputs:
+      notarized: ${{ steps.sign.outputs.notarized }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            artifact_name: tbl-macos-arm64
+            target: darwin/arm64
+          - os: windows-latest
+            artifact_name: tbl-windows-amd64
+            target: windows/amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Derive release metadata
+        env:
+          TBL_UPDATE_REPOSITORY: ${{ vars.TBL_UPDATE_REPOSITORY || (!github.event.repository.private && github.repository) || '' }}
+        run: node .github/scripts/version.mjs
+
+      - name: Install Wails CLI
+        shell: bash
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@"${WAILS_VERSION}"
+
+      - name: Install frontend deps
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          "${env:ProgramFiles(x86)}\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build macOS package
+        env:
+          CGO_CFLAGS: -mmacosx-version-min=13.0
+          CGO_LDFLAGS: -mmacosx-version-min=13.0
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          wails build -clean -trimpath \
+            -platform "${{ matrix.target }}" \
+            -o tbl \
+            -ldflags "-X main.appVersion=${VERSION} -X main.appCommit=${SHORT_SHA} -X main.updateRepository=${UPDATE_REPOSITORY}"
+
+      - name: Build Windows package and installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          wails build -clean -trimpath \
+            -platform "${{ matrix.target }}" \
+            -o tbl.exe \
+            -nsis \
+            -ldflags "-X main.appVersion=${VERSION} -X main.appCommit=${SHORT_SHA} -X main.updateRepository=${UPDATE_REPOSITORY}"
+
+      - name: Test Windows installation and removal
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./.github/scripts/test-installer.ps1
+
+      - name: Sign and notarize macOS app if configured
+        id: sign
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEVELOPER_IDENTITY: ${{ secrets.APPLE_DEVELOPER_IDENTITY }}
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_APP_PASSWORD: ${{ secrets.APPLE_NOTARY_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash .github/scripts/sign-macos.sh
+
+      - name: Collect release artifacts
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            ditto -c -k --keepParent build/bin/tbl.app "release-artifacts/tbl-${VERSION}-macos-arm64.zip"
+          else
+            cp build/bin/tbl.exe "release-artifacts/tbl-${VERSION}-windows-amd64-portable.exe"
+            cp build/bin/tbl-amd64-installer.exe "release-artifacts/tbl-${VERSION}-windows-amd64-installer.exe"
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.artifact_name }}
+          if-no-files-found: error
+          path: release-artifacts
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.build.outputs.notarized == 'true'
+    permissions:
+      contents: write
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-tbl-*
+          merge-multiple: true
+          path: release-artifacts
+
+      - name: Verify release artifacts and create checksums
+        working-directory: release-artifacts
+        run: |
+          sha256sum "tbl-${GITHUB_REF_NAME}-macos-arm64.zip" \
+            "tbl-${GITHUB_REF_NAME}-windows-amd64-portable.exe" \
+            "tbl-${GITHUB_REF_NAME}-windows-amd64-installer.exe" > SHA256SUMS
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
